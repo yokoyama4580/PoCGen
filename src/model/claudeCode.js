@@ -4,6 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Model from "./model.js";
 
+// Claude Code is agentic by default: for action-oriented prompts (e.g. "write
+// an exploit") a capable model may try to CALL A TOOL (write a file) instead of
+// answering. With tools disabled that yields an empty, is_error response. This
+// content-neutral directive keeps every call behaving as a plain completion.
+const NO_TOOLS_DIRECTIVE =
+   "\n\nYou have no tools available in this session. Do not attempt to use any " +
+   "tool and do not create or edit any file. Respond directly with your answer " +
+   "as plain text only; do not take actions.";
+
 const REFUSAL = [
    "I'm sorry, I can't do that",
    "I can't assist with that",
@@ -67,7 +76,7 @@ export default class ClaudeCodeModel extends Model {
       const dir = mkdtempSync(join(tmpdir(), "pocgen-cc-"));
       const sysFile = join(dir, "system.txt");
       try {
-         writeFileSync(sysFile, systemPrompt ?? "");
+         writeFileSync(sysFile, (systemPrompt ?? "") + NO_TOOLS_DIRECTIVE);
          const args = [
             "-p",
             "--output-format",
