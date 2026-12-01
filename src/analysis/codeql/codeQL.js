@@ -249,7 +249,7 @@ export default class CodeQLDatabase {
     */
    analyseStaticSinks(sources, sink) {
       this.checkSourcesIndexed(sources);
-      const query = renderTemplate(join("staticSinks.ql", TEMPLATES_CODEQL_DIR), {
+      const query = renderTemplate(join(TEMPLATES_CODEQL_DIR, "staticSinks.ql"), {
          FUNCTION_PREDICATE: getLocationsPredicate(sources.map(s => s.callable.location)),
          SOURCE_PREDICATE: getSourcePredicate(),
          SINK_PREDICATE: getPredicate(sink),

@@ -171,14 +171,21 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
          const runnerCls = opts.runner === RunnerMiniSWEAgent.name ? RunnerMiniSWEAgent : RunnerSourceNotExported;
          opts.advisoryId = advisoryId;
          if (opts.upstream && opts.exploitBaseDir) {
-            new runnerCls(opts).start().catch(console.error).then(console.log);
+            // Phase 2 only: a successful dependency (依存先) run already exists at
+            // --exploitBaseDir; attack the dependent (依存元) named by --upstream.
+            new RunnerExploitUpstreamPackage(opts)
+               .start().catch(console.error).then(console.log);
          } else {
-            new runnerCls(opts).start().catch(console.error).then(stats => {
-               console.log(stats);
-               if (opts.upstream && stats.success) {
+            // Phase 1: generate a PoC for the advisory package (依存先). On success,
+            // chain into phase 2 against the dependent (依存元) named by --upstream.
+            new runnerCls(opts).start().catch(console.error).then(result => {
+               console.log(result);
+               if (opts.upstream && result && result.exploitSuccessResult) {
                   new RunnerExploitUpstreamPackage({
                      ...opts,
-                     exploitBaseDir: stats.baseDir
+                     exploitBaseDir: result.baseDir,
+                     // Keep phase 2 artifacts separate from the dependency run.
+                     output: `${result.baseDir}/upstream`,
                   }).start().catch(console.error).then(console.log);
                }
             });

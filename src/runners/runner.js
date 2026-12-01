@@ -103,6 +103,37 @@ export class Runner extends RunnerResult {
       clearInterval(timer);
       this.finished = true;
       this.syncRunnerResult();
+      this.writeStats();
+      return this;
+   }
+
+   /**
+    * Write a compact stats.json describing a successful run, for consumption by
+    * {@link RunnerExploitUpstreamPackage} (the upstream/dependent exploitation phase).
+    * No-op when the run did not produce a working exploit.
+    */
+   writeStats() {
+      if (!this.exploitSuccessResult || !this.baseDir) {
+         return;
+      }
+      try {
+         const taintPath = this.exploitSuccessResult.workingTaintPath;
+         const stats = {
+            success: true,
+            package: this.package,
+            workingExploit: this.exploitSuccessResult.workingExploit,
+            vulnerabilityType:
+               taintPath?.vulnerabilityType?.label ??
+               this.opts.vulnerabilityType?.label,
+            workingTaintPath: taintPath,
+         };
+         writeFileSync(
+            join(this.baseDir, "stats.json"),
+            JSON.stringify(stats, null, 2),
+         );
+      } catch (e) {
+         console.error(`Could not write stats.json`, e);
+      }
    }
 
    syncRunnerResult() {
