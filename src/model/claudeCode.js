@@ -10,6 +10,11 @@ const REFUSAL = [
    "I can't help with that",
    "I'm unable to help with that",
    "I will not",
+   // Claude Code safety-layer refusals (surfaced as a "result" with is_error).
+   "safeguards flagged this session",
+   "flagged this session",
+   "anthropic.com/legal/aup",
+   "API Error:",
 ];
 
 /**
@@ -86,25 +91,33 @@ export default class ClaudeCodeModel extends Model {
          if (proc.error) {
             throw new Error(`claude CLI failed to spawn: ${proc.error.message}`);
          }
-         if (proc.status !== 0) {
-            throw new Error(
-               `claude CLI exited with ${proc.status}: ${(proc.stderr || "").toString().slice(0, 2000)}`,
-            );
-         }
-         let json;
+         // The CLI prints its JSON result even on a non-zero exit (e.g. a safety
+         // refusal has exit 1, is_error=true, stop_reason="refusal" and the
+         // reason in `result`), so parse stdout before deciding it failed.
+         let json = null;
          try {
             json = JSON.parse(proc.stdout);
-         } catch (e) {
-            throw new Error(
-               `Could not parse claude CLI output as JSON: ${proc.stdout?.slice(0, 500)}`,
-            );
+         } catch {
+            /* fall through to the no-output error below */
          }
-         if (json.is_error || json.subtype === "error_during_execution") {
+         if (!json) {
             throw new Error(
-               `claude CLI reported an error: ${JSON.stringify(json.result ?? json.subtype)}`,
+               `claude CLI exited with ${proc.status} and no JSON output. ` +
+                  `stderr: ${(proc.stderr || "").toString().slice(0, 1000)} ` +
+                  `stdout: ${(proc.stdout || "").toString().slice(0, 1000)}`,
             );
          }
          const result = typeof json.result === "string" ? json.result : "";
+         const refused =
+            json.stop_reason === "refusal" ||
+            (json.is_error && this.wasRefused(result));
+         // A genuine (non-refusal) execution error is fatal; a refusal is handled
+         // gracefully below so the pipeline records it like any other refusal.
+         if (json.is_error && !refused) {
+            throw new Error(
+               `claude CLI reported an error (${json.subtype}): ${result.slice(0, 500)}`,
+            );
+         }
          // Claude Code reports only the *new* (uncached) input tokens, which
          // understates PoCGen's prompt size, so we estimate prompt tokens from
          // the actual text (~4 chars/token) and take completion tokens from the
@@ -114,7 +127,7 @@ export default class ClaudeCodeModel extends Model {
          );
          const completionTokens =
             json.usage?.output_tokens ?? Math.ceil(result.length / 4);
-         return { result, usage: { promptTokens, completionTokens } };
+         return { result, refused, usage: { promptTokens, completionTokens } };
       } finally {
          rmSync(dir, { recursive: true, force: true });
       }
@@ -209,25 +222,45 @@ export default class ClaudeCodeModel extends Model {
             userPrompt = this.#withToolDirective(userPrompt, tools);
          }
 
-         let { result, usage: u } = this.#invokeCli(prompt.systemPrompt, userPrompt);
+         let { result, refused, usage: u } = this.#invokeCli(
+            prompt.systemPrompt,
+            userPrompt,
+         );
          usage.promptTokens += u.promptTokens;
          usage.completionTokens += u.completionTokens;
 
+         // A safety refusal is surfaced as a completion so the pipeline's
+         // refusal handling (wasRefused / numRefusals) applies, exactly like the
+         // OpenAI backend returns a refusal as message content — no tool parsing.
+         if (refused) {
+            completions.push(result);
+            continue;
+         }
+
          if (tools && tools.length > 0) {
-            let parsed;
+            let parsed = null;
             try {
                parsed = this.#extractJson(result);
             } catch {
                // One strict retry on malformed JSON.
-               const retry = this.#invokeCli(
-                  prompt.systemPrompt,
-                  `${userPrompt}\n\nYour previous response was not valid JSON. Output ONLY the JSON now.`,
-               );
-               usage.promptTokens += retry.usage.promptTokens;
-               usage.completionTokens += retry.usage.completionTokens;
-               parsed = this.#extractJson(retry.result);
+               try {
+                  const retry = this.#invokeCli(
+                     prompt.systemPrompt,
+                     `${userPrompt}\n\nYour previous response was not valid JSON. Output ONLY the JSON now.`,
+                  );
+                  usage.promptTokens += retry.usage.promptTokens;
+                  usage.completionTokens += retry.usage.completionTokens;
+                  parsed = retry.refused ? null : this.#extractJson(retry.result);
+                  if (retry.refused) {
+                     completions.push(retry.result);
+                  }
+               } catch (e) {
+                  // Could not get JSON even after a retry: no tool calls rather
+                  // than crashing the whole attempt.
+                  console.warn(`claude-code: no parseable tool JSON: ${e.message}`);
+               }
             }
-            const calls = Array.isArray(parsed) ? parsed : [parsed];
+            const calls = parsed == null ? [] : Array.isArray(parsed) ? parsed : [parsed];
             for (const call of calls) {
                if (call && typeof call === "object" && call.name) {
                   functionCalls.push({
